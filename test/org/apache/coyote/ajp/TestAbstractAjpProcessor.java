@@ -666,7 +666,7 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
 
         validateCpong(ajpClient.cping());
 
-        ajpClient.setMethod(Method.POST);
+        ajpClient.setMethod("POST");
         TesterAjpMessage forwardMessage = ajpClient.createForwardMessage();
         // A request body is announced but it is never sent
         forwardMessage.addHeader(0xA008, "10");
