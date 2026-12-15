@@ -18,6 +18,7 @@ package org.apache.catalina.core;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -31,9 +32,14 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Wrapper;
 import org.apache.catalina.connector.Request;
+import org.apache.catalina.connector.Response;
+import org.apache.catalina.realm.GenericPrincipal;
+import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.catalina.valves.ValveBase;
 import org.apache.tomcat.util.ExceptionUtils;
 import org.apache.tomcat.util.buf.ByteChunk;
 
@@ -220,7 +226,7 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
             request.setAttribute("key", "value");
             return request;
         }
-        return new ApplicationHttpRequest(getNestedRequest(depth - 1), null, false);
+        return new ApplicationHttpRequest(getNestedRequest(depth - 1), null, false, null);
     }
 
 
@@ -258,6 +264,106 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
 
         Assert.assertEquals(200, rc);
         Assert.assertEquals("OK", response.toString());
+    }
+
+
+    /*
+     * CVE-2026-106012. During a forward, isUserInRole() must use the security-role-ref mappings of the target Servlet
+     * rather than those of the source Servlet.
+     */
+    @Test
+    public void testIsUserInRoleForward() throws Exception {
+        doTestIsUserInRole(false);
+    }
+
+
+    /*
+     * CVE-2026-106012. During an include, isUserInRole() must use the security-role-ref mappings of the target Servlet
+     * rather than those of the source Servlet.
+     */
+    @Test
+    public void testIsUserInRoleInclude() throws Exception {
+        doTestIsUserInRole(true);
+    }
+
+
+    private void doTestIsUserInRole(boolean include) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = getProgrammaticRootContext();
+
+        ctx.setRealm(new TesterMapRealm());
+        ctx.getPipeline().addValve(new PrincipalValve());
+
+        // The source Servlet maps the role alias "admin" to "role1"
+        Wrapper source = Tomcat.addServlet(ctx, "source", new DispatchServlet("/target", include));
+        source.addSecurityReference("admin", "role1");
+        ctx.addServletMappingDecoded("/source", "source");
+
+        // The target Servlet maps the role alias "manager" to "role1"
+        Wrapper target = Tomcat.addServlet(ctx, "target", new RoleServlet());
+        target.addSecurityReference("manager", "role1");
+        ctx.addServletMappingDecoded("/target", "target");
+
+        tomcat.start();
+
+        ByteChunk response = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/source", response, null);
+
+        Assert.assertEquals(200, rc);
+        Assert.assertEquals("admin=false,manager=true", response.toString());
+    }
+
+
+    /*
+     * Authenticates every request as "user" with the single role "role1".
+     */
+    private static class PrincipalValve extends ValveBase {
+
+        @Override
+        public void invoke(Request request, Response response) throws IOException, ServletException {
+            request.setUserPrincipal(new GenericPrincipal("user", null, Arrays.asList("role1")));
+            getNext().invoke(request, response);
+        }
+    }
+
+
+    private static class DispatchServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private final String target;
+        private final boolean include;
+
+        DispatchServlet(String target, boolean include) {
+            this.target = target;
+            this.include = include;
+        }
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            if (include) {
+                req.getRequestDispatcher(target).include(req, resp);
+            } else {
+                req.getRequestDispatcher(target).forward(req, resp);
+            }
+        }
+    }
+
+
+    private static class RoleServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            resp.getWriter().print("admin=" + req.isUserInRole("admin") + ",manager=" + req.isUserInRole("manager"));
+        }
     }
 
 
